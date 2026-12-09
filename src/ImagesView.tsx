@@ -4,6 +4,14 @@ import {
   Box,
   Button,
   IconButton,
+  Card,
+  CardContent,
+  Checkbox,
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+  TextField,
   List,
   ListItem,
   ListItemText,
@@ -22,9 +30,11 @@ import {
 import ConfirmDialog from "./ConfirmDialog";
 import EmptyState from "./EmptyState";
 import { useFeatures } from "./app/features";
+import { authFetch } from "./app/auth";
 import { HostedImage, deleteImage, listImages, uploadImage } from "./app/images";
 import { isTypingTarget } from "./app/interaction";
 import { NotifyFn } from "./app/notify";
+import { usePersistedState } from "./app/prefs";
 import {
   collectClipboardFiles,
   isPasteImageFile,
@@ -33,6 +43,9 @@ import {
 } from "./app/pasteImageHost";
 import { strings, translate } from "./app/strings";
 import { errorMessage, humanReadableSize } from "./app/utils";
+
+type PublishedSubscription = { token: string; name: string; description: string; imageIds: string[]; url: string };
+const SUBSCRIPTIONS_KEY = "davflare.imageHost.publishedSubscriptions.v1";
 
 function ImagesView({
   onNotify,
@@ -46,6 +59,12 @@ function ImagesView({
   const [loading, setLoading] = useState(true);
   const [dropActive, setDropActive] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<HostedImage | null>(null);
+  const [subscriptions, setSubscriptions] = usePersistedState<PublishedSubscription[]>(SUBSCRIPTIONS_KEY, []);
+  const [subscriptionName, setSubscriptionName] = useState("");
+  const [subscriptionDescription, setSubscriptionDescription] = useState("");
+  const [selectedImageIds, setSelectedImageIds] = useState<string[]>([]);
+  const [publishing, setPublishing] = useState(false);
+  const [subscriptionDialogOpen, setSubscriptionDialogOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
@@ -117,6 +136,31 @@ function ImagesView({
     }
   };
 
+  const publishSubscription = async () => {
+    const name = subscriptionName.trim();
+    if (!name || selectedImageIds.length === 0) return;
+    setPublishing(true);
+    try {
+      const existing = subscriptions.find((item) => item.name === name);
+      const token = existing?.token || crypto.randomUUID().replace(/-/g, "");
+      const response = await authFetch("/api/image-subscriptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, name, description: subscriptionDescription.trim(), imageIds: selectedImageIds }),
+      });
+      if (!response.ok) throw new Error((await response.text()) || strings.imageSubscriptionFailed);
+      const result = await response.json() as { url: string };
+      const record = { token, name, description: subscriptionDescription.trim(), imageIds: selectedImageIds, url: result.url };
+      setSubscriptions((current) => [...current.filter((item) => item.token !== token), record]);
+      await copy(result.url, strings.imageSubscriptionCopied);
+      onNotify(strings.imageSubscriptionPublished, "success");
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : strings.imageSubscriptionFailed, "error");
+    } finally {
+      setPublishing(false);
+    }
+  };
+
   const handleDelete = async () => {
     if (!pendingDelete) return;
     const target = pendingDelete;
@@ -180,6 +224,9 @@ function ImagesView({
             onClick={() => fileInputRef.current?.click()}
           >
             {strings.uploadImages}
+          </Button>
+          <Button size="small" variant="outlined" onClick={() => setSubscriptionDialogOpen(true)}>
+            {strings.imageSubscriptionTitle}
           </Button>
           <input
             ref={fileInputRef}
@@ -309,6 +356,44 @@ function ImagesView({
           </Typography>
         </Box>
       )}
+      <Dialog open={subscriptionDialogOpen} onClose={() => setSubscriptionDialogOpen(false)} fullWidth maxWidth="sm">
+        <DialogTitle>{strings.imageSubscriptionTitle}</DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>{strings.imageSubscriptionHint}</Typography>
+          <Card variant="outlined">
+            <CardContent>
+              <Stack spacing={1.5}>
+                <TextField size="small" label={strings.imageSubscriptionName} value={subscriptionName} onChange={(event) => setSubscriptionName(event.target.value)} />
+                <TextField size="small" label={strings.imageSubscriptionDescription} value={subscriptionDescription} onChange={(event) => setSubscriptionDescription(event.target.value)} multiline minRows={2} />
+                <Typography variant="body2">{strings.imageSubscriptionSelectImages} ({selectedImageIds.length})</Typography>
+                {images.map((image) => (
+                  <Box key={image.id} sx={{ display: "flex", alignItems: "center", gap: 1, p: 0.75, border: "1px solid", borderColor: "divider", borderRadius: 1.5 }}>
+                    <Checkbox size="small" checked={selectedImageIds.includes(image.id)} aria-label={`${strings.imageSubscriptionSelectImages}: ${image.name}`}
+                      onChange={(event) => setSelectedImageIds((current) => event.target.checked ? [...new Set([...current, image.id])] : current.filter((id) => id !== image.id))} />
+                    {image.url && <Box component="img" src={image.url} alt="" loading="lazy" sx={{ width: 40, height: 40, objectFit: "cover", borderRadius: 1 }} />}
+                    <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>{image.name}</Typography>
+                  </Box>
+                ))}
+                <Button variant="contained" disabled={publishing || !subscriptionName.trim() || selectedImageIds.length === 0} onClick={() => void publishSubscription()}>
+                  {publishing ? strings.imageSubscriptionPublishing : strings.imageSubscriptionPublish}
+                </Button>
+              </Stack>
+            </CardContent>
+          </Card>
+          {subscriptions.length > 0 && <Stack spacing={1} sx={{ mt: 2 }}>
+            {subscriptions.map((subscription) => <Box key={subscription.token} sx={{ p: 1.5, border: "1px solid", borderColor: "divider", borderRadius: 2 }}>
+              <Typography variant="subtitle2">{subscription.name}</Typography>
+              <Typography variant="body2" color="text.secondary">{subscription.description}</Typography>
+              <Stack direction="row" alignItems="center" spacing={0.5}>
+                <Typography variant="caption" sx={{ flex: 1, overflowWrap: "anywhere" }}>{subscription.url}</Typography>
+                <IconButton size="small" aria-label={strings.copyImageUrl} onClick={() => void copy(subscription.url, strings.imageUrlCopied)}><ContentCopyIcon fontSize="small" /></IconButton>
+                <IconButton size="small" aria-label={strings.imageSubscriptionRemove} onClick={() => { setSubscriptions((current) => current.filter((item) => item.token !== subscription.token)); onNotify(strings.imageSubscriptionRemoved, "success"); }}><DeleteIcon fontSize="small" /></IconButton>
+              </Stack>
+            </Box>)}
+          </Stack>}
+        </DialogContent>
+        <DialogActions><Button onClick={() => setSubscriptionDialogOpen(false)}>{strings.close}</Button></DialogActions>
+      </Dialog>
       <ConfirmDialog
         open={Boolean(pendingDelete)}
         title={strings.deleteImage}
