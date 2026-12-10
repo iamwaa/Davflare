@@ -12,6 +12,8 @@ import {
   DialogContent,
   DialogActions,
   TextField,
+  ListItemAvatar,
+  Avatar,
   List,
   ListItem,
   ListItemText,
@@ -23,6 +25,7 @@ import {
 import {
   ContentCopy as ContentCopyIcon,
   Delete as DeleteIcon,
+  Edit as EditIcon,
   Image as ImageIcon,
   Refresh as RefreshIcon,
 } from "@mui/icons-material";
@@ -31,7 +34,7 @@ import ConfirmDialog from "./ConfirmDialog";
 import EmptyState from "./EmptyState";
 import { useFeatures } from "./app/features";
 import { authFetch } from "./app/auth";
-import { HostedImage, deleteImage, listImages, uploadImage } from "./app/images";
+import { HostedImage, deleteImage, listImages, renameImage, uploadImage } from "./app/images";
 import { isTypingTarget } from "./app/interaction";
 import { NotifyFn } from "./app/notify";
 import { usePersistedState } from "./app/prefs";
@@ -59,6 +62,8 @@ function ImagesView({
   const [loading, setLoading] = useState(true);
   const [dropActive, setDropActive] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<HostedImage | null>(null);
+  const [pendingRename, setPendingRename] = useState<HostedImage | null>(null);
+  const [renameValue, setRenameValue] = useState("");
   const [subscriptions, setSubscriptions] = usePersistedState<PublishedSubscription[]>(SUBSCRIPTIONS_KEY, []);
   const [subscriptionName, setSubscriptionName] = useState("");
   const [subscriptionDescription, setSubscriptionDescription] = useState("");
@@ -141,7 +146,7 @@ function ImagesView({
     if (!name || selectedImageIds.length === 0) return;
     setPublishing(true);
     try {
-      const existing = subscriptions.find((item) => item.name === name);
+      const existing = subscriptions[0];
       const token = existing?.token || crypto.randomUUID().replace(/-/g, "");
       const response = await authFetch("/api/image-subscriptions", {
         method: "POST",
@@ -149,15 +154,42 @@ function ImagesView({
         body: JSON.stringify({ token, name, description: subscriptionDescription.trim(), imageIds: selectedImageIds }),
       });
       if (!response.ok) throw new Error((await response.text()) || strings.imageSubscriptionFailed);
-      const result = await response.json() as { url: string };
-      const record = { token, name, description: subscriptionDescription.trim(), imageIds: selectedImageIds, url: result.url };
-      setSubscriptions((current) => [...current.filter((item) => item.token !== token), record]);
+      const result = await response.json() as { token: string; url: string };
+      const record = { token: result.token || token, name, description: subscriptionDescription.trim(), imageIds: selectedImageIds, url: result.url };
+      setSubscriptions([record]);
       await copy(result.url, strings.imageSubscriptionCopied);
       onNotify(strings.imageSubscriptionPublished, "success");
     } catch (error) {
       onNotify(error instanceof Error ? error.message : strings.imageSubscriptionFailed, "error");
     } finally {
       setPublishing(false);
+    }
+  };
+
+  const disableSubscription = async () => {
+    try {
+      const response = await authFetch("/api/image-subscriptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "disable" }),
+      });
+      if (!response.ok) throw new Error((await response.text()) || strings.imageSubscriptionFailed);
+      setSubscriptions([]);
+      onNotify(strings.imageSubscriptionRemoved, "success");
+    } catch (error) {
+      onNotify(errorMessage(error), "error");
+    }
+  };
+
+  const handleRename = async () => {
+    if (!pendingRename) return;
+    try {
+      const updated = await renameImage(pendingRename.id, renameValue);
+      setImages((current) => current.map((image) => image.id === updated.id ? { ...image, ...updated } : image));
+      setPendingRename(null);
+      onNotify(strings.imageRenamed, "success");
+    } catch (error) {
+      onNotify(errorMessage(error), "error");
     }
   };
 
@@ -310,6 +342,11 @@ function ImagesView({
                       </IconButton>
                     </span>
                   </Tooltip>
+                  <Tooltip title={strings.renameImage}>
+                    <IconButton size="small" aria-label={strings.renameImage} onClick={() => { setPendingRename(image); setRenameValue(image.name); }}>
+                      <EditIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
                   <Tooltip title={strings.deleteImage}>
                     <IconButton
                       size="small"
@@ -322,6 +359,11 @@ function ImagesView({
                 </Stack>
               }
             >
+              <ListItemAvatar>
+                <Avatar variant="rounded" src={image.url || undefined} alt={image.name} sx={{ width: 52, height: 52, bgcolor: "action.hover" }}>
+                  <ImageIcon />
+                </Avatar>
+              </ListItemAvatar>
               <ListItemText
                 primary={image.name}
                 secondary={[
@@ -365,7 +407,18 @@ function ImagesView({
               <Stack spacing={1.5}>
                 <TextField size="small" label={strings.imageSubscriptionName} value={subscriptionName} onChange={(event) => setSubscriptionName(event.target.value)} />
                 <TextField size="small" label={strings.imageSubscriptionDescription} value={subscriptionDescription} onChange={(event) => setSubscriptionDescription(event.target.value)} multiline minRows={2} />
-                <Typography variant="body2">{strings.imageSubscriptionSelectImages} ({selectedImageIds.length})</Typography>
+                <Stack direction="row" alignItems="center" justifyContent="space-between">
+                  <Typography variant="body2">{strings.imageSubscriptionSelectImages} ({selectedImageIds.length})</Typography>
+                  <Button size="small" onClick={() => setSelectedImageIds(
+                    images.length > 0 && images.every((image) => selectedImageIds.includes(image.id))
+                      ? []
+                      : images.map((image) => image.id)
+                  )}>
+                    {images.length > 0 && images.every((image) => selectedImageIds.includes(image.id))
+                      ? strings.imageSubscriptionDeselectAll
+                      : strings.imageSubscriptionSelectAll}
+                  </Button>
+                </Stack>
                 {images.map((image) => (
                   <Box key={image.id} sx={{ display: "flex", alignItems: "center", gap: 1, p: 0.75, border: "1px solid", borderColor: "divider", borderRadius: 1.5 }}>
                     <Checkbox size="small" checked={selectedImageIds.includes(image.id)} aria-label={`${strings.imageSubscriptionSelectImages}: ${image.name}`}
@@ -387,12 +440,22 @@ function ImagesView({
               <Stack direction="row" alignItems="center" spacing={0.5}>
                 <Typography variant="caption" sx={{ flex: 1, overflowWrap: "anywhere" }}>{subscription.url}</Typography>
                 <IconButton size="small" aria-label={strings.copyImageUrl} onClick={() => void copy(subscription.url, strings.imageUrlCopied)}><ContentCopyIcon fontSize="small" /></IconButton>
-                <IconButton size="small" aria-label={strings.imageSubscriptionRemove} onClick={() => { setSubscriptions((current) => current.filter((item) => item.token !== subscription.token)); onNotify(strings.imageSubscriptionRemoved, "success"); }}><DeleteIcon fontSize="small" /></IconButton>
+                <IconButton size="small" aria-label={strings.imageSubscriptionRemove} onClick={() => void disableSubscription()}><DeleteIcon fontSize="small" /></IconButton>
               </Stack>
             </Box>)}
           </Stack>}
         </DialogContent>
         <DialogActions><Button onClick={() => setSubscriptionDialogOpen(false)}>{strings.close}</Button></DialogActions>
+      </Dialog>
+      <Dialog open={Boolean(pendingRename)} onClose={() => setPendingRename(null)} fullWidth maxWidth="xs">
+        <DialogTitle>{strings.renameImage}</DialogTitle>
+        <DialogContent>
+          <TextField autoFocus fullWidth margin="dense" label={strings.imageName} value={renameValue} onChange={(event) => setRenameValue(event.target.value)} />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setPendingRename(null)}>{strings.cancel}</Button>
+          <Button variant="contained" disabled={!renameValue.trim()} onClick={() => void handleRename()}>{strings.save}</Button>
+        </DialogActions>
       </Dialog>
       <ConfirmDialog
         open={Boolean(pendingDelete)}

@@ -12,12 +12,18 @@ interface Env {
 }
 
 const PREFIX = "_$flaredrive$/image-subscriptions/";
+const ACTIVE_KEY = `${PREFIX}active.json`;
 const isToken = (value: string) => /^[a-f0-9]{32}$/.test(value);
 
 export const onRequestGet: PagesFunction<Env> = async (context) => {
   context = storageContext(context);
   const token = new URL(context.request.url).searchParams.get("token") || "";
   if (!isToken(token)) return textResponse("Not Found", 404);
+  const active = await context.env.BUCKET.get(ACTIVE_KEY);
+  if (!active) return textResponse("Not Found", 404);
+  let activeRecord: { token?: string; name?: string; description?: string; icons?: unknown[] };
+  try { activeRecord = await active.json(); } catch { return textResponse("Not Found", 404); }
+  if (activeRecord.token !== token) return textResponse("Not Found", 404);
   const object = await context.env.BUCKET.get(`${PREFIX}${token}.json`);
   if (!object) return textResponse("Not Found", 404);
   return new Response(object.body, {
@@ -36,8 +42,16 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return textResponse("Unauthorized", 401);
   }
   if (!(await loadFeatureFlags(env.BUCKET)).imageHost) return textResponse("Not Found", 404);
-  let body: { token?: unknown; name?: unknown; description?: unknown; imageIds?: unknown };
+  let body: { token?: unknown; name?: unknown; description?: unknown; imageIds?: unknown; action?: unknown };
   try { body = await request.json(); } catch { return textResponse("Invalid JSON", 400); }
+  const activeObject = await env.BUCKET.get(ACTIVE_KEY);
+  let activeRecord: { token?: string } | null = null;
+  if (activeObject) { try { activeRecord = await activeObject.json(); } catch { activeRecord = null; } }
+  if (body.action === "disable") {
+    if (!activeRecord) return textResponse("No active subscription", 404);
+    await env.BUCKET.delete(ACTIVE_KEY);
+    return jsonResponse({ disabled: true });
+  }
   const token = typeof body.token === "string" ? body.token : "";
   const name = typeof body.name === "string" ? body.name.trim().slice(0, 120) : "";
   const description = typeof body.description === "string" ? body.description.trim().slice(0, 500) : "";
@@ -54,9 +68,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     icons.push({ name: image.customMetadata?.name || id, url: publicImageUrl(sitesHost, id) });
   }
   const json = JSON.stringify({ name, description, icons }, null, 2);
-  await env.BUCKET.put(`${PREFIX}${token}.json`, json, {
-    httpMetadata: { contentType: "application/json; charset=utf-8", cacheControl: "public, max-age=300" },
+  const activeToken = activeRecord?.token;
+  const selectedToken = activeToken && isToken(activeToken) ? activeToken : token;
+  await env.BUCKET.put(`${PREFIX}${selectedToken}.json`, json, {
+    httpMetadata: { contentType: "application/json; charset=utf-8", cacheControl: "no-cache, no-store, must-revalidate" },
+  });
+  await env.BUCKET.put(ACTIVE_KEY, JSON.stringify({ token: selectedToken }), {
+    httpMetadata: { contentType: "application/json; charset=utf-8", cacheControl: "no-store" },
   });
   const origin = new URL(request.url).origin;
-  return jsonResponse({ url: `${origin}/api/image-subscriptions?token=${token}` });
+  return jsonResponse({ token: selectedToken, url: `${origin}/api/image-subscriptions?token=${selectedToken}` });
 };

@@ -194,6 +194,30 @@ export const onRequestPost: PagesFunction<ImagesEnv> = async (context) => {
   );
 };
 
+export const onRequestPatch: PagesFunction<ImagesEnv> = async (context) => {
+  context = storageContext(context);
+  const { request, env } = context;
+  if (!(await isSessionOrKeyAuthorized(request, env.BUCKET, env.WEBDAV_USERNAME, env.WEBDAV_PASSWORD))) {
+    return textResponse("Unauthorized", 401);
+  }
+  if (!(await loadFeatureFlags(env.BUCKET)).imageHost) return textResponse("Not Found", 404);
+  const body = await request.json().catch(() => null) as { id?: unknown; name?: unknown } | null;
+  const id = typeof body?.id === "string" ? body.id : "";
+  const name = typeof body?.name === "string" ? sanitizeName(body.name) : "";
+  if (!isImageId(id) || !name) return textResponse("Invalid image id or name", 400);
+  const key = imageObjectKey(id);
+  const source = await env.BUCKET.get(key);
+  if (!source) return textResponse("Not Found", 404);
+  const contentType = source.customMetadata?.contentType || source.httpMetadata?.contentType || "application/octet-stream";
+  await env.BUCKET.put(key, source.body, {
+    httpMetadata: source.httpMetadata,
+    customMetadata: { ...source.customMetadata, name, contentType },
+  });
+  const sitesHost = normalizeSitesHost(env.SITES_HOST) || null;
+  const url = publicImageUrl(sitesHost, id);
+  return jsonResponse({ id, name, url, markdown: imageMarkdown(url) });
+};
+
 export const onRequestDelete: PagesFunction<ImagesEnv> = async (context) => {
   context = storageContext(context);
   const { request, env } = context;

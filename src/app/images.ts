@@ -37,6 +37,16 @@ export async function uploadImage(file: File): Promise<HostedImage> {
   return response.json();
 }
 
+export async function renameImage(id: string, name: string): Promise<Pick<HostedImage, "id" | "name" | "url" | "markdown">> {
+  const response = await authFetch("/api/images", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, name }),
+  });
+  if (!response.ok) throw new Error((await response.text()) || translate("renameImageFailed"));
+  return response.json();
+}
+
 export async function deleteImage(id: string): Promise<void> {
   const response = await authFetch(`/api/images?id=${encodeURIComponent(id)}`, {
     method: "DELETE",
